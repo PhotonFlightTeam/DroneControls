@@ -35,7 +35,29 @@ IMU (/imu/data) ------+       +--> 2D_Flight_Matrix_N.npy
 
 Each flight matrix is stored as one rectangular NumPy 2D array after valid LiDAR scan blocks are vertically stacked.
 
-The current expected layout is **13 columns**:
+The subscriber saves **12 columns**:
+
+| Columns | Data |
+|---|---|
+| 0–1 | LiDAR angle, range |
+| 2–5 | Interpolated quaternion (x, y, z, w) for the beam timestamp |
+| 6 | IMU timestamp |
+| 7–10 | GPS latitude, longitude, altitude, timestamp |
+| 11 | LiDAR beam timestamp |
+
+Scan points without a valid interpolated quaternion are discarded before
+saving, including when fewer than two IMU poses are available or a beam
+timestamp falls outside the recorded IMU time range. If no points remain, no
+matrix is saved. Blocks with inconsistent widths are discarded before
+interpolation.
+
+In the 3D scan test, `--imu-attitude` applies each beam's quaternion for roll,
+pitch, and yaw; `--imu-tilt` applies its roll and pitch with GPS heading. All
+12-column recordings are treated as having per-beam quaternions, including
+older recordings that stored one quaternion per scan.
+
+The conversion node expects a different, legacy **13-column** format and does
+not support the subscriber's quaternion format:
 
 | Columns | Data |
 |---|---|
@@ -52,8 +74,6 @@ Matrix shape:
 ```text
 (total LiDAR samples, 13)
 ```
-
-The expected column count is calculated from the IMU and GPS arrays plus the two LiDAR columns. Scans with missing or inconsistent sensor data are discarded during shutdown saving.
 
 During LAS conversion, GPS latitude and longitude are interpolated to each
 scan's IMU time and converted to local east/north offsets in meters. GPS
@@ -174,6 +194,12 @@ ros2 run photon_flight_database_3D lidar_subscriber
 2D_Flight_Matrix_2.npy
 ```
 
+The recorder processes the scans before saving, so wait for the saved-samples
+message and launch to exit. Both capture launch files allow 600 seconds for
+this by default; for longer recordings, increase it with
+`lidar_save_timeout:=1800` (seconds). If the timeout expires, launch terminates
+the recorder and the in-memory recording may be lost.
+
 3. Generate a LAS point cloud. The conversion node automatically loads the matrix with the highest numbered flight file in the current directory:
 
 ```bash
@@ -214,6 +240,7 @@ ros2 launch src/*_bringup/launchdrone_pix.py use_pix:=false
 | `lidar_port` | `/dev/ttyUSB0` | always | RPLiDAR serial port |
 | `lidar_baudrate` | `115200` | always | RPLiDAR baud rate |
 | `lidar_frame` | `laser` | always | TF frame assigned to the RPLiDAR |
+| `lidar_save_timeout` | `600` | always | Seconds to wait for the recorder to save on shutdown |
 
 ### Cube+ (MAVLink) source
 

@@ -14,7 +14,7 @@ setup(
          ['launch/flight_capture.launch.py']),
     ],
     package_data={'': ['py.typed']},
-    install_requires=['setuptools', 'laspy[lazrs]'],
+    install_requires=['setuptools', 'laspy[lazrs]', 'scipy'],
     zip_safe=True,
     maintainer='FreeCharles02',
     maintainer_email='charleskolb02@gmail.com',

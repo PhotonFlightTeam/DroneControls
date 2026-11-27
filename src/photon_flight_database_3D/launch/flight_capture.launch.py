@@ -10,6 +10,7 @@ def generate_launch_description():
     lidar_frame = LaunchConfiguration('lidar_frame')
     gps_port = LaunchConfiguration('gps_port')
     gps_baudrate = LaunchConfiguration('gps_baudrate')
+    lidar_save_timeout = LaunchConfiguration('lidar_save_timeout')
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -32,6 +33,10 @@ def generate_launch_description():
             'gps_baudrate',
             default_value='9600',
             description='Baud rate used by the NMEA GPS'),
+        DeclareLaunchArgument(
+            'lidar_save_timeout',
+            default_value='600',
+            description='Seconds to allow the LiDAR recorder to save after Ctrl+C'),
 
         Node(
             package='rplidar_ros',
@@ -71,5 +76,6 @@ def generate_launch_description():
             package='photon_flight_database_3D',
             executable='lidar_subscriber',
             name='lidar_subscriber',
+            sigterm_timeout=lidar_save_timeout,
             output='screen'),
     ])

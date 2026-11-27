@@ -5,24 +5,29 @@ GPS_POSITION_COLUMNS = slice(9, 12)
 EARTH_RADIUS_METERS = 6378137.0
 
 
-def gps_offsets_per_scan(matrix, scan_starts):
+def gps_offsets_per_scan(
+        matrix, scan_starts, *,
+        gps_position_start=GPS_POSITION_COLUMNS.start, imu_timestamp_column=8):
     """Interpolate per-scan GPS fixes into local east/north meter offsets."""
     offsets = np.zeros((len(scan_starts), 3), dtype=float)
-    if not len(scan_starts) or matrix.ndim != 2 or matrix.shape[1] < 11:
+    if (not len(scan_starts) or matrix.ndim != 2
+            or matrix.shape[1] < gps_position_start + 2):
         return offsets
 
+    gps_columns = slice(gps_position_start, gps_position_start + 3)
+    gps_timestamp_column = gps_position_start + 3
     scan_ends = np.r_[scan_starts[1:], len(matrix)]
     scan_positions = np.full((len(scan_starts), 2), np.nan)
     scan_times = np.full(len(scan_starts), np.nan)
     for scan_index, (start, end) in enumerate(zip(scan_starts, scan_ends)):
-        readings = matrix[start:end, GPS_POSITION_COLUMNS]
+        readings = matrix[start:end, gps_columns]
         valid_horizontal = np.isfinite(readings[:, :2]).all(axis=1)
         if valid_horizontal.any():
             scan_positions[scan_index, :2] = np.median(
                 readings[valid_horizontal, :2], axis=0)
 
-        if matrix.shape[1] > 12:
-            timestamps = matrix[start:end, 8]
+        if matrix.shape[1] > gps_timestamp_column:
+            timestamps = matrix[start:end, imu_timestamp_column]
             if np.isfinite(timestamps).any():
                 scan_times[scan_index] = np.median(
                     timestamps[np.isfinite(timestamps)])
@@ -34,12 +39,12 @@ def gps_offsets_per_scan(matrix, scan_starts):
 
     fix_indices = np.flatnonzero(valid_horizontal)
     use_timestamps = (
-        matrix.shape[1] > 12
+        matrix.shape[1] > gps_timestamp_column
         and np.isfinite(scan_times).all()
-        and np.isfinite(matrix[scan_starts, 12]).any()
+        and np.isfinite(matrix[scan_starts, gps_timestamp_column]).any()
     )
     if use_timestamps:
-        gps_timestamps = matrix[scan_starts, 12]
+        gps_timestamps = matrix[scan_starts, gps_timestamp_column]
         timed_fixes = valid_horizontal & np.isfinite(gps_timestamps)
         if timed_fixes.any():
             timestamp_values, timestamp_groups = np.unique(

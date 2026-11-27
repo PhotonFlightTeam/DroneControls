@@ -41,15 +41,13 @@ class QuerySubscriber(Node):
         
         finally: 
 
-            if connector
+            if connector:
                 engine.close()
                 connector.close()
                 self.get_logger().info("DB connection closed :D")
 
 
         
-
-
 def main(args=None):
     rclpy.init(args=args)
     minimal_subscriber = MinimalSubscriber()
