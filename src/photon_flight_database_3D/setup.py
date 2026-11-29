@@ -29,6 +29,7 @@ setup(
         'console_scripts': [
            'lidar_subscriber = photon_flight_database_3D.LiDARSubscriber:main',
            'Conversion_node = photon_flight_database_3D.LiDAR3DConversion:main',
+           'Query_subscriber = photon_flight_database_3D.LiDARQuery:main'
         ],
     },
 )
