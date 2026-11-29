@@ -78,4 +78,16 @@ def generate_launch_description():
             name='lidar_subscriber',
             sigterm_timeout=lidar_save_timeout,
             output='screen'),
+
+        Node(
+            package='photon_flight_pix',
+            executable='mav',
+            name='mav_node',
+            output='screen'),
+
+        Node(
+            package='photon_flight_camera',
+            executable='camera_subscriber',
+            name='camera_node',
+            output='screen'),
     ])

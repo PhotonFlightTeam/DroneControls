@@ -4,11 +4,10 @@ import numpy as np
 GPS_POSITION_COLUMNS = slice(9, 12)
 EARTH_RADIUS_METERS = 6378137.0
 
-
+# ai asissted got the idea to use the faster imu time stamps over the gps time stamps
 def gps_offsets_per_scan(
         matrix, scan_starts, *,
         gps_position_start=GPS_POSITION_COLUMNS.start, imu_timestamp_column=8):
-    """Interpolate per-scan GPS fixes into local east/north meter offsets."""
     offsets = np.zeros((len(scan_starts), 3), dtype=float)
     if (not len(scan_starts) or matrix.ndim != 2
             or matrix.shape[1] < gps_position_start + 2):

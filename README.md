@@ -8,6 +8,7 @@ The project combines LiDAR, IMU, GPS, camera, internet-status, servo, and PX4/MA
 
 - Records synchronized angle and range measurements from an RPLiDAR.
 - Associates LiDAR points with accelerometer, gyroscope, timestamp, and GPS readings.
+- **Detects anomalies (debris, potholes)** from LIDAR range changes and autonomously stops the drone and captures photos.
 - Saves validated flight matrices at shutdown as NumPy `.npy` files.
 - Estimates roll, pitch, and yaw from IMU data.
 - Generates a LAS point cloud with `laspy`.
@@ -20,7 +21,23 @@ RPLiDAR (/scan)
       |
       +--> LiDARSubscriber
 GPS (/gps/readings) --/       |
-IMU (/imu/data) ------+       +--> 2D_Flight_Matrix_N.npy
+IMU (/imu/data) ------+       +---> 2D_Flight_Matrix_N.npy
+                      |       |
+                      |       +--> Anomaly Detected?
+                      |               |
+                      |               v
+                      |          /cmd_stop (Bool)
+                      |               |
+                      |               v
+                      +---> mav_node (BRAKE mode + camera trigger)
+                                      |
+                                      v
+                                 camera_node
+                                      |
+                                      v
+                                  Photo saved
+                      
+                        2D_Flight_Matrix_N.npy
                                       |
                                       v
                               LiDAR3DConversion
@@ -30,6 +47,31 @@ IMU (/imu/data) ------+       +--> 2D_Flight_Matrix_N.npy
 ```
 
 `/gps/readings` and `/imu/data` come from either the custom NMEA GPS and I2C IMU nodes or from a Cube+ through MAVROS and `pix_node`. See [Choose the GPS and IMU source](#choose-the-gps-and-imu-source).
+
+## Anomaly Detection (Debris and Potholes)
+
+The LiDARSubscriber continuously analyzes incoming LIDAR scans to detect obstacles and surface hazards:
+
+**Detection Logic:**
+- Compares each LIDAR point's range to its neighbors
+- Marks a point as an anomaly if the range difference exceeds the threshold
+- **Debris** — range drops (obstacle closer than expected)
+- **Potholes** — range increases (ground drops away unexpectedly)
+
+**Threshold Configuration:**
+- Default: **0.5 meters** (conservative, only major hazards trigger)
+- Located in `LiDARSubscriber.__init__()`: `self.anomaly_threshold = 0.5`
+- Adjust to be more or less sensitive to smaller obstacles
+
+**Response on Anomaly Detection:**
+1. LiDARSubscriber logs warning with anomaly details
+2. Publishes stop signal (`Bool(true)`) on `/cmd_stop`
+3. mav_node receives signal and:
+   - Sets drone to BRAKE mode (halts all movement)
+   - Publishes camera trigger on `/camera/trigger`
+4. camera_node receives trigger and captures a photo
+
+**Cooldown:** To prevent spam, anomalies are only triggered once every 2 seconds (configurable via `self.anomaly_cooldown`)
 
 ## Flight matrix format
 
@@ -150,6 +192,8 @@ source install/setup.bash
 
 The exact device serial port and topics may differ by hardware configuration.
 
+### Flight Capture (Real-time)
+
 1. Source the workspace and start all flight capture nodes together:
 
 ```bash
@@ -168,7 +212,7 @@ ros2 launch photon_flight_database_3D flight_capture.launch.py \
   gps_baudrate:=9600
 ```
 
-It starts the RPLiDAR node, NMEA serial GPS driver, GPS-to-array converter, IMU publisher, and LiDAR flight recorder. The launch-file configuration is equivalent to:
+It starts the RPLiDAR node, NMEA serial GPS driver, GPS-to-array converter, IMU publisher, LiDAR flight recorder, MAV node (drone control), and camera node. The launch-file configuration is equivalent to:
 
 ```bash
 ros2 run rplidar_ros rplidar_node --ros-args \
@@ -184,7 +228,15 @@ ros2 run nmea_navsat_driver nmea_serial_driver --ros-args \
 ros2 run photon_flight_servo_imu gps_listener
 ros2 run photon_flight_servo_imu imu_publisher_node
 ros2 run photon_flight_database_3D lidar_subscriber
+ros2 run photon_flight_pix mav
+ros2 run photon_flight_camera camera_subscriber
 ```
+
+**Anomaly Detection:** The LiDARSubscriber continuously monitors for obstacles (debris, potholes) by detecting range changes >0.5m. When an anomaly is detected:
+- Publishes a stop signal on `/cmd_stop`
+- mav_node receives the signal and sets the drone to BRAKE mode
+- mav_node triggers the camera to capture a photo
+- Photo is saved with anomaly location recorded
 
 2. Stop the recorder with `Ctrl+C`. It saves the latest valid flight data as a numbered file:
 
@@ -199,6 +251,19 @@ message and launch to exit. Both capture launch files allow 600 seconds for
 this by default; for longer recordings, increase it with
 `lidar_save_timeout:=1800` (seconds). If the timeout expires, launch terminates
 the recorder and the in-memory recording may be lost.
+
+### Post-Processing (3D Conversion, Query, Internet Check)
+
+Run the post-processing nodes separately:
+
+```bash
+ros2 launch photon_flight_database_3D post_processing.launch.py
+```
+
+This starts:
+- **LiDAR 3D Conversion** — Converts 2D flight matrices to 3D point clouds
+- **LiDAR Query** — Database query node for recorded flights
+- **Internet Check** — Monitors internet connectivity
 
 3. Generate a LAS point cloud. The conversion node automatically loads the matrix with the highest numbered flight file in the current directory:
 
@@ -244,12 +309,24 @@ ros2 launch src/*_bringup/launchdrone_pix.py use_pix:=false
 
 ### Cube+ (MAVLink) source
 
-`pix_node` (`src/photon_flight_pix/src/mav.cpp`, executable `mav`) subscribes to MAVROS and republishes in the custom nodes' format:
+`pix_node` (`src/photon_flight_pix/src/mav.cpp`, executable `mav`) subscribes to MAVROS and republishes in the custom nodes' format. It also listens for anomaly stop signals from LiDARSubscriber:
 
-| MAVROS topic (input) | Published topic (output) | Format |
+| Input topic | Message type | Function |
 |---|---|---|
-| `/mavros/global_position/global` | `gps/readings` | `Float64MultiArray` `{lat, lon, altitude, timestamp}`; nothing is published without a GPS fix |
-| `/mavros/imu/data_raw` | `/imu/data` | `sensor_msgs/Imu` with linear acceleration (m/s²) and angular velocity (rad/s), frame `imu_link`, no orientation |
+| `/mavros/global_position/global` | `NavSatFix` | GPS data |
+| `/mavros/imu/data_raw` | `Imu` | IMU data |
+| `/cmd_stop` | `Bool` | Anomaly stop signal from LiDARSubscriber |
+
+| Output topic | Message type | Data |
+|---|---|---|
+| `gps/readings` | `Float64MultiArray` | `{lat, lon, altitude, timestamp}`; nothing is published without a GPS fix |
+| `/imu/data` | `sensor_msgs/Imu` | linear acceleration (m/s²) and angular velocity (rad/s), frame `imu_link`, no orientation |
+| `/camera/trigger` | `Bool` | Camera trigger signal when anomaly is detected |
+
+**Anomaly Response:** When `/cmd_stop` is received (anomaly detected):
+1. Sets drone to BRAKE mode via `/mavros/set_mode` service
+2. Publishes camera trigger on `/camera/trigger`
+3. Camera node captures and saves a photo
 
 Notes:
 
@@ -265,21 +342,22 @@ ros2 run photon_flight_pix mav
 ## Run individual nodes
 
 ```bash
-# Camera
-ros2 run photon_flight_camera camera_subscriber
+# Flight Capture and Anomaly Response
+ros2 run photon_flight_database_3D lidar_subscriber
+ros2 run photon_flight_pix mav  # Also handles anomaly stop signals + camera trigger
+ros2 run photon_flight_camera camera_subscriber  # Receives camera trigger from mav
 
-# Internet connectivity
-ros2 run photon_flight_internet internet_publisher_node
+# Post-Processing
+ros2 run photon_flight_database_3D Conversion_node  # 3D conversion
+ros2 run photon_flight_database_3D Query_subscriber  # Database query
+ros2 run photon_flight_internet internet_publisher_node  # Internet connectivity
 
-# Servo
+# Utility Nodes
 ros2 run photon_flight_servo_imu servo_driver
 
 # IMU and GPS (custom source)
 ros2 run photon_flight_servo_imu imu_publisher_node
 ros2 run photon_flight_servo_imu gps_listener
-
-# IMU and GPS (Cube+ source, needs MAVROS running)
-ros2 run photon_flight_pix mav
 
 # RPLiDAR client utilities
 ros2 run rplidar_ros rplidar_client
