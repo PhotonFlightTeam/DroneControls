@@ -2,29 +2,35 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <mavros_msgs/srv/set_mode.hpp>
 
 /*
-Reads the Cube+ (ArduPilot) GPS and IMU through MAVROS.
-Run this node with:
-  ros2 run photon_flight_pix mav
-Run mavros first, e.g.
-  ros2 run mavros mavros_node --ros-args -p fcu_url:=/dev/ttyACM0:921600
-MAVROS publishes
-  /mavros/global_position/global  GPS fix (NavSatFix)
-  /mavros/imu/data                IMU orientation, acceleration, and angular velocity
-Acceleration is in m/s^2 and angular velocity in rad/s, both in the FCU body frame
-(z reads ~ +/-9.8 when sitting still)
-
-Publishes
-  gps/readings  Float64MultiArray {lat, lon, altitude, timestamp}
-  /imu/data     sensor_msgs/Imu with orientation only; acceleration and angular velocity are unavailable
-Don't run this alongside gpscapture / imucapture, they publish on the same topics
+  ONCE AGAIN I HAVE NOT TESTED STOP COMMAND OR PHOTOS THIS IS PROOF OF CONCEPT UNTIL I CAN TEST AT OAIRE
 */
+
 class PixNode : public rclcpp::Node {
 public:
   PixNode() : Node("pix_node") {
     gps_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("gps/readings", 10);
     imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("/imu/data", 10);
+    camera_trigger_pub_ = create_publisher<std_msgs::msg::Bool>("/camera/trigger", 10);
+    mavros_set_mode_client_ = create_client<mavros_msgs::srv::SetMode>("/mavros/set_mode");
+
+    cmd_stop_sub_ = create_subscription<std_msgs::msg::Bool>(
+      "/cmd_stop", 10,
+      [this](const std_msgs::msg::Bool::SharedPtr msg) {
+        if (msg->data) {
+          RCLCPP_WARN(get_logger(), "ANOMALY DETECTED - Setting BRAKE mode and triggering camera");
+          auto request = std::make_shared<mavros_msgs::srv::SetMode::Request>();
+          request->custom_mode = "BRAKE";
+          mavros_set_mode_client_->async_send_request(request);
+
+          std_msgs::msg::Bool trigger;
+          trigger.data = true;
+          camera_trigger_pub_->publish(trigger);
+        }
+      });
 
     gps_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
       "/mavros/global_position/global", rclcpp::SensorDataQoS(),
@@ -73,8 +79,11 @@ public:
 private:
   rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr gps_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr cmd_stop_sub_;
+  rclcpp::Client<mavros_msgs::srv::SetMode>::SharedPtr mavros_set_mode_client_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr gps_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr camera_trigger_pub_;
 };
 
 int main(int argc, char** argv) {

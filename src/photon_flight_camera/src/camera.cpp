@@ -17,7 +17,7 @@ public:
   : Node("camera_subscriber"), camera_(0)
   {
     subscription_ = create_subscription<std_msgs::msg::Bool>(
-      "take_picture",
+      "/camera/trigger",
       10,
       std::bind(
         &CameraSubscriber::picture_callback,

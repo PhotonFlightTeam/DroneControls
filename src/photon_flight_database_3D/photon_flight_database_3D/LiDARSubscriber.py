@@ -4,11 +4,16 @@ import numpy as np
 import math
 from sensor_msgs.msg import LaserScan
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Float64MultiArray 
+from std_msgs.msg import Float64MultiArray
 from std_msgs.msg import String
+from std_msgs.msg import Bool
 from collections import deque
 import os
 from scipy.spatial.transform import Rotation as R, Slerp
+
+# ALL THINGS TO DO WITH ANOMALY DETECTION WERE NOT TESTED BEFORE SUBMISSION 
+# I didnt have time to test these before thanks giving break :( take them as a proof of concept for now
+
 
 class LiDARSubscriber(Node):
 
@@ -27,9 +32,12 @@ class LiDARSubscriber(Node):
             10)
         self.subscription = self.create_subscription(
             Float64MultiArray,
-            'gps/readings', 
-            self.gps_listener_callback, 
+            'gps/readings',
+            self.gps_listener_callback,
             10)
+
+        # Publishers for anomaly response
+        self.cmd_stop_publisher = self.create_publisher(Bool, '/cmd_stop', 10)
 
         # Scan blocks contain angle, range, latest quaternion (4), IMU timestamp,
         # GPS readings (4), and beam timestamp. Saving replaces the quaternion.
@@ -37,6 +45,10 @@ class LiDARSubscriber(Node):
         self.gps = np.full(4, np.nan)
         self.scan_matrix = []
         self.pose_queue = deque()
+
+        self.anomaly_threshold = 0.5  # meters
+        self.last_anomaly_time = None
+        self.anomaly_cooldown = 2.0  # seconds between detections to avoid spam
 
     def lidar_listener_callback(self, msg):
         ranges = np.array(msg.ranges)
@@ -53,7 +65,7 @@ class LiDARSubscriber(Node):
 
         # apparently instead of an angle array we get the minimum angle (-3.14) and an angle increment (size of each step away from the minimum) so we need to calculate the angle ourselves
         # https://docs.ros.org/en/humble/p/sensor_msgs/msg/LaserScan.html
-        
+
         angles = msg.angle_min + (indices * msg.angle_increment)
         valid_mask = np.isfinite(ranges)  # filter out bad scans
 
@@ -63,9 +75,12 @@ class LiDARSubscriber(Node):
         if len(scan) == 0:
             return
 
+        # Detect anomalies (debris/potholes) in this scan
+        anomalies = self.detect_anomalies(ranges[valid_mask], scan_start)
+
         extra_readings = np.concatenate((self.imu, self.gps))
-        block = np.hstack((scan, 
-                           np.tile(extra_readings, 
+        block = np.hstack((scan,
+                           np.tile(extra_readings,
                                    (len(scan), 1)),
                                    beam_time_stamp[valid_mask, None]))
         self.scan_matrix.append(block)
@@ -81,6 +96,60 @@ class LiDARSubscriber(Node):
             f"Radius: {first_radius:.2f}m",
             throttle_duration_sec=1.0)
 
+    def detect_anomalies(self, ranges, scan_time):
+        if len(ranges) < 3:
+            return []
+
+        # Compare each point to its neighbors
+        anomalies = []
+        for i in range(1, len(ranges) - 1):
+            prev_range = ranges[i - 1]
+            curr_range = ranges[i]
+            next_range = ranges[i + 1]
+
+            # Skip invalid readings
+            if not (np.isfinite(prev_range) and np.isfinite(curr_range) and np.isfinite(next_range)):
+                continue
+
+            # Detect large jumps (debris or pothole)
+            diff_prev = abs(curr_range - prev_range)
+            diff_next = abs(curr_range - next_range)
+
+            if diff_prev > self.anomaly_threshold or diff_next > self.anomaly_threshold:
+                anomalies.append(i)
+
+        # If anomalies found, trigger response
+        if anomalies:
+            self.handle_anomaly_detected(ranges, anomalies, scan_time)
+            return anomalies
+
+        return []
+
+    # take picture of anomaly when the cool down has passed
+    def handle_anomaly_detected(self, ranges, anomaly_indices, scan_time):
+        # Cooldown check to avoid spamming commands
+        if self.last_anomaly_time is not None:
+            time_since_last = scan_time - self.last_anomaly_time
+            if time_since_last < self.anomaly_cooldown:
+                return
+
+        self.last_anomaly_time = scan_time
+
+        # Log the detected anomaly
+        anomaly_ranges = [ranges[i] for i in anomaly_indices[:5]]  # Show first 5
+        self.get_logger().warn(
+            f"ANOMALY DETECTED! Ranges at anomaly points: {anomaly_ranges}. "
+            f"Sending STOP command to MAV.")
+
+        # Send stop command
+        self.send_stop_command()
+
+    def send_stop_command(self):
+        """Signal MAV to stop immediately."""
+        stop_msg = Bool()
+        stop_msg.data = True
+        self.cmd_stop_publisher.publish(stop_msg)
+
     # Issue: we want each point to have its own pose (absolute position in 3D space) that way when we turn the point clouds arent shifted relative to the drone
     # and we can turn without smearing our scans, this happens because we were applying the latest orientation to a scan, since our sensor readings dont update at the same time
     # we end up applying the latest yaw to our point cloud this is incorrect and shifts the points incorrectly
@@ -89,7 +158,7 @@ class LiDARSubscriber(Node):
         time = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         orientation = msg.orientation
         if self.pose_queue and time <= self.pose_queue[-1][0]:
-            return # we check for time stamp going back in time THIS HAS ACTUALLY HAPPENED! 
+            return # we check for time stamp going back in time THIS HAS ACTUALLY HAPPENED!
         self.pose_queue.append((time, [orientation.x, orientation.y, orientation.z, orientation.w]))
         self.imu = np.array([orientation.x, orientation.y, orientation.z, orientation.w, time])
         
